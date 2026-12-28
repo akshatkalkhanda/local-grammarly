@@ -29,9 +29,16 @@ const assert = require('node:assert/strict');
     return cancelExport ? { canceled: true } : { canceled: false, filePath: exportPath };
   };
   global.fetch = async (_url, options) => {
+    if (String(_url).endsWith('/api/tags')) {
+      return Response.json({ models: [{ name: 'qwen3:1.7b', capabilities: ['completion'] }, { name: 'speech-only', capabilities: ['speech'] }] });
+    }
     modelRequests += 1;
-    if (options?.body) lastModelBody = JSON.parse(options.body);
-    return new Response(JSON.stringify({ response: responseText, done: true }) + '\n', { status: 200, headers: { 'Content-Type': 'application/x-ndjson' } });
+    lastModelBody = JSON.parse(options.body);
+    const { prompt } = lastModelBody;
+    const response = prompt.includes('I has a apple today.') ? 'I have an apple today.'
+      : prompt.includes('I would like some help.') ? 'I would like some help.'
+      : responseText;
+    return new Response(JSON.stringify({ response, done: true }) + '\n', { status: 200, headers: { 'Content-Type': 'application/x-ndjson' } });
   };
   await import(require('node:url').pathToFileURL(path.join(process.env.AI_EDITOR_SMOKE_APP_ROOT || path.join(__dirname, '..'), 'dist-electron/main.js')).href);
   let window;
@@ -84,13 +91,16 @@ const assert = require('node:assert/strict');
   config.presets = [{ id: 'work', name: 'Work', instruction: 'Be brief.', favorite: true }];
   await run(`window.electronAPI.saveConfig(${JSON.stringify(config)})`);
   assert.equal(await run('typeof window.electronAPI.checkGrammar'), 'undefined');
+  assert.deepEqual(await run("window.electronAPI.getModels('http://localhost:11434')"), ['qwen3:1.7b']);
+  assert.equal(await run("window.electronAPI.generate('grammar', 'I has a apple today.')"), 'I have an apple today.');
+  assert.equal(await run("window.electronAPI.generate('grammar', 'I would like some help.')"), 'I would like some help.');
+  assert.equal(modelRequests, 2, 'Grammar requests must reach the mocked Ollama service');
   for (const text of ['Please help', 'Please help me', 'https://example.com']) {
     clipboardText = text;
     await new Promise(resolve => setTimeout(resolve, 350));
     assert.equal(window.isVisible(), false, `Unexpected popup for ${text}`);
   }
-  assert.equal(modelRequests, 0);
-  console.log('PASS: short phrases and URLs stayed quiet; removed Harper API is absent.');
+  console.log('PASS: grammar IPC used the mocked Ollama service; the retired offline API is absent; short phrases and URLs stayed quiet.');
   await run("window.electronAPI.setPause('15m')");
   clipboardText = 'New disposable copy while paused';
   await new Promise(resolve => setTimeout(resolve, 500));
