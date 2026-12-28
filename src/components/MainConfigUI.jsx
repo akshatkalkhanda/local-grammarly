@@ -97,6 +97,7 @@ export default function MainConfigUI({ config, setConfig }) {
     <main ref={page} className="settings-page settings-layout">
       <aside className="settings-sidebar">
         <div className="settings-logo"><BrandMark className="settings-brand-mark" /><div><strong>AI Editor</strong><span>Your local writing companion</span></div></div>
+        <button className="settings-nav" onClick={() => window.electronAPI?.openEditor ? window.electronAPI.openEditor() : (window.location.hash = '#editor')}><PenLine size={18} />Writing workspace</button>
         <p className="nav-caption">PREFERENCES</p>
         <nav aria-label="Settings categories">{categories.map(({ id, label, icon: Icon }) => <button key={id} className={category === id ? 'settings-nav active' : 'settings-nav'} aria-current={category === id ? 'page' : undefined} onClick={() => setCategory(id)}><Icon size={18} />{label}</button>)}</nav>
         <div className="local-badge"><LockKeyhole size={17} /><div><strong>Local by design</strong><span>Powered by Ollama on your device.</span><span>Version {import.meta.env?.VITE_APP_VERSION ?? 'development'}</span></div></div>

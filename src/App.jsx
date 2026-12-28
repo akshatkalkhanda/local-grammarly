@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import FloatingWidget from './components/FloatingWidget';
 import MainConfigUI from './components/MainConfigUI';
+import WritingEditor from './components/WritingEditor';
 import { DEFAULT_OLLAMA_URL, DEFAULT_MODEL } from './OllamaService';
 
 const defaultConfig = {
@@ -50,6 +51,8 @@ export default function App() {
 
   if (loadError) return <main className="settings-page" role="alert">{loadError}</main>;
   if (!loaded) return <main className="settings-page" role="status">Loading saved settings…</main>;
+
+  if (route === '#editor') return <WritingEditor config={config} />;
 
   return route === '#settings'
     ? <MainConfigUI config={config} setConfig={setConfig} />

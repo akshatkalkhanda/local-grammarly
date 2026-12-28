@@ -4,6 +4,41 @@ A Mac writing assistant powered by Ollama. Select text, copy it, review a gramma
 
 **Beta:** automatic suggestions start when you copy text of four or more words. URL-only selections stay quiet. All suggestions use your configured Ollama model; Harper has been removed. The menu or shortcut can open short text manually. Review before replacing. The app does not underline mistakes or monitor typing.
 
+The floating assistant shows the **full suggested passage first**. Use **Before** or
+**Changes** for an optional comparison, then Copy or Replace text. There are no numbered
+edit cards or Previous/Next arrows in the popup. It grows to fit normal passages within
+the available screen space; replacement still verifies the original selection.
+
+**Open assistant for clipboard** is the first menu action, followed by **Open writing
+workspace**. **Friendly**, **Formal** and **Confident** shortcuts request an immediate
+rewrite in that tone. The workspace also defaults to the full revision; optional
+individual edit controls are collapsed under **Choose individual changes**. The document
+and suggestions sidebar scroll independently, keeping the header in place.
+
+Open **menu-bar icon → Open writing workspace** (or **Settings → Writing workspace**)
+to write in a full document editor. Your title and draft save on this device. Choose
+**Review writing**, **Improve clarity**, **Make concise** or **Professional**, review
+the proposed changes, then accept individual edits or apply the remaining revision.
+Editing the draft cancels outdated suggestions. Word counts and reading time update
+locally. Drafts are stored without encryption; **Clear draft** removes the saved draft.
+Writing actions send the document to the configured Ollama server shown in the workspace.
+
+Open **Writing goals** in the workspace sidebar to choose an audience (general,
+colleagues, customers or experts) and formality (neutral, casual or formal). Goals
+save with this draft and guide the next writing action. Changing goals clears an
+older review; it does not send the document automatically. The formality goal sets
+the language register if it differs from a tone shortcut.
+
+Use **Export .txt** in the workspace header to save the current document as UTF-8
+plain text. On desktop, choose the filename and location in the Save dialog. The
+document title provides the suggested filename; it is not added to the text.
+Export preserves the accepted draft exactly, including spacing and line breaks.
+Unaccepted suggestions are excluded. Browser previews download the text file.
+
+The [Grammarly reference investigation](docs/research/grammarly/README.md) records the
+REA evidence, implementation choices and limits. The app uses its own interface and
+your Ollama model; it does not reproduce Grammarly’s proprietary suggestion engine.
+
 
 ## Start here
 

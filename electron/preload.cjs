@@ -1,13 +1,16 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  openEditor: () => ipcRenderer.send('editor:open'),
+  openSettings: () => ipcRenderer.send('settings:open'),
+  exportText: (document) => ipcRenderer.invoke('editor:export-text', document),
   setPause: (duration) => ipcRenderer.invoke('assistant:pause', duration),
   savePreferences: (preferences) => ipcRenderer.invoke('preferences:save', preferences),
   getConfig: () => ipcRenderer.invoke('config:get'),
   saveConfig: (config) => ipcRenderer.invoke('config:save', config),
   getModels: (url) => ipcRenderer.invoke('ollama:models', url),
-  generate: (action, text, tone, customInstruction, translationTarget) => ipcRenderer.invoke('ollama:generate', { action, text, tone, customInstruction, translationTarget }),
-  generateStream: (action, text, tone, customInstruction, translationTarget, onChunk) => new Promise((resolve, reject) => {
+  generate: (action, text, tone, customInstruction, translationTarget, writingGoals) => ipcRenderer.invoke('ollama:generate', { action, text, tone, customInstruction, translationTarget, writingGoals }),
+  generateStream: (action, text, tone, customInstruction, translationTarget, onChunk, writingGoals) => new Promise((resolve, reject) => {
     const requestId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const listener = (_event, message) => {
       if (message.requestId !== requestId) return;
@@ -22,12 +25,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       }
     };
     ipcRenderer.on('ollama:stream-response', listener);
-    ipcRenderer.send('ollama:generate-stream', { requestId, action, text, tone, customInstruction, translationTarget });
+    ipcRenderer.send('ollama:generate-stream', { requestId, action, text, tone, customInstruction, translationTarget, writingGoals });
   }),
   cancelGeneration: () => ipcRenderer.send('ollama:cancel'),
   getHistory: () => ipcRenderer.invoke('history:list'),
   clearHistory: () => ipcRenderer.invoke('history:clear'),
   hideWidget: () => ipcRenderer.send('widget:hide'),
+  resizeWidget: (height) => ipcRenderer.send('widget:resize', height),
   focusWidget: () => ipcRenderer.invoke('widget:focus'),
   copyText: (text) => ipcRenderer.send('widget:copy', text),
   replaceText: (request) => ipcRenderer.invoke('widget:replace-text', request),

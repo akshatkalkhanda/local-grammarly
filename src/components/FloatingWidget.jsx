@@ -24,6 +24,7 @@ export default function FloatingWidget({ config }) {
   const [selectedText, setSelectedText] = useState('');
   const [selectionId, setSelectionId] = useState(null);
   const [suggestion, setSuggestion] = useState('');
+  const widgetShell = useRef(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [activeAction, setActiveAction] = useState('grammar');
   const [isExpanded, setIsExpanded] = useState(false);
@@ -32,7 +33,7 @@ export default function FloatingWidget({ config }) {
   const [tone, setTone] = useState(config.preferences?.tone ?? 'neutral');
   const [presetId, setPresetId] = useState(config.preferences?.presetId ?? '');
   const [replyAction, setReplyAction] = useState('reply');
-  const [preview, setPreview] = useState('changes');
+  const [preview, setPreview] = useState('after');
   const [customInstruction, setCustomInstruction] = useState(() => config.presets?.find(preset => preset.id === config.preferences?.presetId)?.instruction ?? '');
   const [translationTarget, setTranslationTarget] = useState(config.preferences?.translationTarget ?? 'English');
   const requestVersion = useRef(0);
@@ -41,6 +42,24 @@ export default function FloatingWidget({ config }) {
   const handledAutomaticRequest = useRef(0);
   const selectionTooLong = selectedText.length > 20_000;
   const wordCount = useMemo(() => selectedText ? selectedText.trim().split(/\s+/).length : 0, [selectedText]);
+  const hasChanges = suggestion !== selectedText;
+  const hasSuggestion = Boolean(suggestion);
+
+  useEffect(() => {
+    const desktop = getDesktopApi();
+    const shell = widgetShell.current;
+    if (!isExpanded || !shell || !desktop?.resizeWidget) return undefined;
+    let lastHeight = 0;
+    const resize = () => {
+      const height = Math.ceil(shell.scrollHeight + 20);
+      if (height !== lastHeight) { lastHeight = height; desktop.resizeWidget(height); }
+    };
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null;
+    for (const child of shell.children) observer?.observe(child);
+    resize();
+    window.addEventListener('resize', resize);
+    return () => { observer?.disconnect(); window.removeEventListener('resize', resize); };
+  }, [isExpanded, selectedText, isGenerating, hasSuggestion, notice]);
 
   const remember = (patch) => {
     const desktop = getDesktopApi();
@@ -77,7 +96,7 @@ export default function FloatingWidget({ config }) {
       setSuggestion('');
       setNotice('');
       setActiveAction('grammar');
-      setPreview('changes');
+      setPreview('after');
       setAutomaticRequest(null);
       setIsExpanded(config.autoSuggestOnCopy === true);
       if (config.autoSuggestOnCopy === true) setAutomaticRequest({ text, id: Date.now() + Math.random() });
@@ -91,7 +110,7 @@ export default function FloatingWidget({ config }) {
     };
   }, [config.autoSuggestOnCopy]);
 
-  const requestSuggestion = useCallback(async (action = activeAction, text = selectedText, instruction = customInstruction) => {
+  const requestSuggestion = useCallback(async (action = activeAction, text = selectedText, instruction = customInstruction, requestedTone = tone) => {
     if (!text.trim() || generationActive.current || text.length > 20_000) return;
     generationActive.current = true;
     const version = ++requestVersion.current;
@@ -99,15 +118,15 @@ export default function FloatingWidget({ config }) {
     setSuggestion('');
     setNotice('');
     setActiveAction(action);
-    setPreview(action.startsWith('reply') ? 'after' : 'changes');
+    setPreview('after');
     try {
       const desktop = getDesktopApi();
       const response = desktop
-        ? await desktop.generateStream(action, text, tone, instruction, translationTarget, (chunk) => {
+        ? await desktop.generateStream(action, text, requestedTone, instruction, translationTarget, (chunk) => {
           if (version === requestVersion.current) setSuggestion((current) => current + chunk);
         })
         : await (() => {
-          const request = createGenerationRequest(config, action, text, tone, instruction, translationTarget);
+          const request = createGenerationRequest(config, action, text, requestedTone, instruction, translationTarget);
           return new OllamaService(config.url).generateSuggestion(config.model, request.prompt, request.system);
         })();
       if (version !== requestVersion.current) return;
@@ -128,7 +147,7 @@ export default function FloatingWidget({ config }) {
   useEffect(() => {
     if (!automaticRequest || handledAutomaticRequest.current === automaticRequest.id) return;
     handledAutomaticRequest.current = automaticRequest.id;
-    requestSuggestion('grammar', automaticRequest.text, '', true);
+    requestSuggestion('grammar', automaticRequest.text, '');
   }, [automaticRequest, requestSuggestion]);
 
   const cancelGeneration = () => {
@@ -167,7 +186,7 @@ export default function FloatingWidget({ config }) {
   // Only dismiss once the main process confirms the paste, otherwise a failed
   // replace closes the widget and looks like a silent success.
   const replaceText = async () => {
-    if (!suggestion || isGenerating || isReplacing) return;
+    if (!suggestion || !hasChanges || isGenerating || isReplacing) return;
     const desktop = getDesktopApi();
     if (!desktop) {
       await copySuggestion();
@@ -176,7 +195,7 @@ export default function FloatingWidget({ config }) {
     setIsReplacing(true);
     setNotice('');
     try {
-      const result = await desktop.replaceText({ suggestion, original: selectedText, selectionId });
+      const result = await desktop.replaceText({ suggestion: suggestion, original: selectedText, selectionId });
       if (result?.ok) dismiss();
       else setNotice(result?.message ?? 'Could not paste automatically. The suggestion is on your clipboard.');
     } catch (error) {
@@ -197,7 +216,7 @@ export default function FloatingWidget({ config }) {
   }
 
   return (
-    <main className="widget-shell" aria-live="polite">
+    <main className="widget-shell" ref={widgetShell} aria-live="polite">
       <header className="widget-header" title="Drag to move the assistant">
         <div className="widget-brand"><BrandMark className="brand-mark" /><div>AI Editor<span className="widget-subtitle">Your writing, a little clearer</span></div></div>
         <div className="widget-header-actions">
@@ -219,6 +238,7 @@ export default function FloatingWidget({ config }) {
               </button>
             ))}
           </div>
+          <div className="tone-shortcuts" aria-label="One-click tone rewrites"><span>Sound more</span>{[['friendly', 'Friendly'], ['formal', 'Formal'], ['confident', 'Confident']].map(([value, label]) => <button key={value} onClick={() => { setTone(value); remember({ tone: value }); requestSuggestion('improve', selectedText, customInstruction, value); }} disabled={isGenerating || selectionTooLong}>{label}</button>)}</div>
           <details className="writing-options"><summary>Customize your writing <ChevronDown size={14} /></summary>
           <div className="writing-controls">
             <label>Tone<select value={tone} onChange={(event) => { setTone(event.target.value); remember({ tone: event.target.value }); }} disabled={isGenerating}>{Object.entries(toneLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
@@ -238,19 +258,22 @@ export default function FloatingWidget({ config }) {
           <p className="widget-hint">Use your selected notes for “Polish my notes”, or select the incoming message for other reply options. Custom reply uses the instruction above.</p>
           </details>
           <p className="widget-hint">Review each suggestion. You choose when to replace your text.</p>
+          <button className="text-button" onClick={() => getDesktopApi()?.openEditor?.()}>Open writing workspace</button>
         </section>
       ) : (
         <section className="suggestion-panel">
           <div className="suggestion-heading"><div><span>{isGenerating ? 'Checking copied text' : 'Ready for review'}</span><strong>{replyLabels[activeAction] ?? actions.find(({ id }) => id === activeAction)?.label}{activeAction === 'translate' ? ` → ${translationTarget}` : ` · ${toneLabels[tone] ?? tone}`}</strong></div>{!isGenerating && <button className="text-button" onClick={() => requestSuggestion()} disabled={isReplacing}><RefreshCw size={14} />Try again</button>}</div>
           {suggestion
             ? <>
-              <div className="preview-tabs" aria-label="Preview mode">{[['changes', 'Changes'], ['before', 'Before'], ['after', 'After']].map(([id, label]) => <button key={id} aria-pressed={preview === id} onClick={() => setPreview(id)}>{label}</button>)}</div>
+              <div className="preview-tabs" aria-label="Preview mode">{[['after', 'After'], ['before', 'Before'], ['changes', 'Changes']].map(([id, label]) => <button key={id} aria-pressed={preview === id} onClick={() => setPreview(id)}>{label}</button>)}</div>
               {preview === 'changes' ? <DiffView originalText={selectedText} correctedText={suggestion} /> : <div className="diff-container clean-preview">{preview === 'before' ? selectedText : suggestion}</div>}
+              {!isGenerating && !activeAction.startsWith('reply') && <div className="rewrite-shortcuts" aria-label="Try another rewrite">{actions.filter(action => ['improve', 'concise', 'professional'].includes(action.id)).map(action => <button className="text-button" key={action.id} disabled={isReplacing} onClick={() => requestSuggestion(action.id)}>{action.label}</button>)}</div>}
               {activeAction.startsWith('reply') && <p className="widget-hint">Reply draft: copy it into your reply field, review, then send yourself.</p>}
               <div className="suggestion-actions">
                 <button className="secondary-button" onClick={copySuggestion} disabled={isGenerating || isReplacing}><Copy size={15} />Copy</button>
-                {!activeAction.startsWith('reply') && <button className="primary-button" onClick={replaceText} disabled={isGenerating || isReplacing}><ClipboardPaste size={15} />{isReplacing ? 'Replacing…' : 'Replace text'}</button>}
+                {!activeAction.startsWith('reply') && <button className="primary-button" onClick={replaceText} disabled={isGenerating || isReplacing || !hasChanges}><ClipboardPaste size={15} />{isReplacing ? 'Replacing…' : 'Replace text'}</button>}
               </div>
+              {!isGenerating && !activeAction.startsWith('reply') && !hasChanges && <p className="widget-hint">No changes suggested. Your original text will stay unchanged.</p>}
             </>
             : <div className="generation-status" role="status"><Loader2 size={17} className="loader" /><span>{activeAction === 'grammar' ? 'Checking grammar…' : activeAction.startsWith('reply') ? 'Drafting your reply…' : 'Preparing your suggestion…'} Your text stays unchanged until you choose an action.</span></div>}
         </section>

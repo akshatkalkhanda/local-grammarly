@@ -13,6 +13,7 @@ import { readGenerationStream, validateCompletion, validateUrl } from './ollama.
 import { activateMacApp, sendMacCommandKey, isMacInputPermissionError, parseFrontmostPid, readFrontmostMacApp } from './macos-app.js';
 import { ReplacementError, replaceSelection } from './replacement.js';
 import { isAutomaticCheckCandidate } from './popup-policy.js';
+import { createTextDocument } from '../src/text-document.js';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -26,6 +27,7 @@ const settingsDirectory = path.join(app.getPath('appData'), 'AI Editor');
 
 let mainWindow = null;
 let settingsWindow = null;
+let editorWindow = null;
 let tray = null;
 let widgetReady = false;
 let pendingText = '';
@@ -95,7 +97,7 @@ function saveConfig(candidate) {
     await writeSettings(configPath(), nextConfig);
     config = nextConfig;
     updateTrayMenu();
-    for (const window of [mainWindow, settingsWindow]) {
+    for (const window of [mainWindow, settingsWindow, editorWindow]) {
       if (window && !window.isDestroyed()) window.webContents.send('config-updated', config);
     }
     return config;
@@ -118,7 +120,7 @@ function createFloatingWidget() {
   if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
   widgetReady = false;
   mainWindow = new BrowserWindow({
-    width: 480,
+    width: 520,
     height: 560,
     minWidth: 420,
     minHeight: 160,
@@ -189,6 +191,36 @@ function createSettingsWindow() {
   settingsWindow.on('closed', () => { settingsWindow = null; });
 }
 
+function createEditorWindow() {
+  if (editorWindow && !editorWindow.isDestroyed()) {
+    editorWindow.show();
+    editorWindow.focus();
+    return;
+  }
+  editorWindow = new BrowserWindow({
+    width: 1180,
+    height: 820,
+    minWidth: 760,
+    minHeight: 620,
+    title: 'AI Editor · Writing workspace',
+    backgroundColor: '#f6f8f5',
+    webPreferences: {
+      preload: widgetPreloadPath(),
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true
+    }
+  });
+  secureWindow(editorWindow);
+  if (process.env.VITE_DEV_SERVER_URL) {
+    editorWindow.loadURL(`${process.env.VITE_DEV_SERVER_URL}#editor`);
+  } else {
+    editorWindow.loadFile(path.join(__dirname, '../dist/index.html'), { hash: 'editor' });
+  }
+  editorWindow.on('closed', () => { editorWindow = null; });
+}
+
 function positionWidget(window) {
   const point = screen.getCursorScreenPoint();
   const display = screen.getDisplayNearestPoint(point);
@@ -256,8 +288,8 @@ function cleanSuggestion(value) {
   return text.replace(/^"([\s\S]*)"$/, '$1').trim();
 }
 
-async function generateSuggestion(action, text, tone, customInstruction, translationTarget) {
-  const request = createGenerationRequest(config, action, text, tone, customInstruction, translationTarget);
+async function generateSuggestion(action, text, tone, customInstruction, translationTarget, writingGoals) {
+  const request = createGenerationRequest(config, action, text, tone, customInstruction, translationTarget, writingGoals);
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 60_000);
@@ -286,8 +318,8 @@ async function generateSuggestion(action, text, tone, customInstruction, transla
   }
 }
 
-async function streamSuggestion(action, text, tone, customInstruction, translationTarget, onChunk, controller = new AbortController()) {
-  const request = createGenerationRequest(config, action, text, tone, customInstruction, translationTarget);
+async function streamSuggestion(action, text, tone, customInstruction, translationTarget, onChunk, controller = new AbortController(), writingGoals) {
+  const request = createGenerationRequest(config, action, text, tone, customInstruction, translationTarget, writingGoals);
   const timeout = setTimeout(() => controller.abort(), 60_000);
   try {
     const response = await fetch(`${config.url}/api/generate`, {
@@ -412,6 +444,24 @@ function writeAssistantClipboard(text) {
 
 function registerIpc() {
   ipcMain.handle('config:get', () => config);
+  ipcMain.on('editor:open', createEditorWindow);
+  ipcMain.on('settings:open', createSettingsWindow);
+  ipcMain.handle('editor:export-text', async (event, document) => {
+    if (!editorWindow || editorWindow.isDestroyed() || event.sender !== editorWindow.webContents
+        || event.senderFrame !== editorWindow.webContents.mainFrame) {
+      throw new Error('Open the writing workspace to export a document.');
+    }
+    const snapshot = createTextDocument(document);
+    const { canceled, filePath } = await dialog.showSaveDialog(editorWindow, {
+      title: 'Export text document',
+      defaultPath: path.join(app.getPath('documents'), snapshot.fileName),
+      filters: [{ name: 'Plain text', extensions: ['txt'] }],
+      properties: ['createDirectory', 'showOverwriteConfirmation']
+    });
+    if (canceled || !filePath) return { canceled: true };
+    await writeFile(filePath, snapshot.text, { encoding: 'utf8', mode: 0o600 });
+    return { canceled: false, fileName: path.basename(filePath) };
+  });
   ipcMain.handle('config:save', (_event, candidate) => {
     // Runtime controls have their own patch channels; a stale Settings draft
     // must not undo a pause or the last chosen writing preferences.
@@ -427,9 +477,9 @@ function registerIpc() {
     const data = await response.json();
     return (data.models ?? []).map(({ name }) => name).filter(Boolean);
   });
-  ipcMain.handle('ollama:generate', (_event, { action, text, tone, customInstruction, translationTarget }) => generateSuggestion(action, text, tone, customInstruction, translationTarget));
+  ipcMain.handle('ollama:generate', (_event, { action, text, tone, customInstruction, translationTarget, writingGoals }) => generateSuggestion(action, text, tone, customInstruction, translationTarget, writingGoals));
   ipcMain.on('ollama:cancel', (event) => activeGenerations.get(event.sender.id)?.abort());
-  ipcMain.on('ollama:generate-stream', (event, { requestId, action, text, tone, customInstruction, translationTarget }) => {
+  ipcMain.on('ollama:generate-stream', (event, { requestId, action, text, tone, customInstruction, translationTarget, writingGoals }) => {
     const sender = event.sender;
     const senderId = sender.id;
     activeGenerations.get(senderId)?.abort();
@@ -442,7 +492,7 @@ function registerIpc() {
     };
     streamSuggestion(action, text, tone, customInstruction, translationTarget, (chunk) => {
       if (!controller.signal.aborted) send({ type: 'chunk', chunk });
-    }, controller).then((suggestion) => {
+    }, controller, writingGoals).then((suggestion) => {
       send({ type: 'done', suggestion });
     }).catch((error) => {
       send({ type: 'error', message: error.name === 'AbortError'
@@ -463,6 +513,17 @@ function registerIpc() {
     deliverPendingText();
   });
   ipcMain.on('widget:hide', () => mainWindow?.hide());
+  ipcMain.on('widget:resize', (event, requestedHeight) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
+        || !Number.isFinite(requestedHeight)) return;
+    const bounds = mainWindow.getBounds();
+    const { workArea } = screen.getDisplayMatching(bounds);
+    const height = Math.max(160, Math.min(Math.ceil(requestedHeight), workArea.height - 16));
+    if (Math.abs(bounds.height - height) > 2) mainWindow.setSize(bounds.width, height);
+    const left = Math.max(workArea.x + 8, Math.min(bounds.x, workArea.x + workArea.width - bounds.width - 8));
+    const top = Math.max(workArea.y + 8, Math.min(bounds.y, workArea.y + workArea.height - height - 8));
+    if (bounds.x !== left || bounds.y !== top) mainWindow.setPosition(left, top);
+  });
   ipcMain.handle('widget:focus', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (process.platform === 'darwin') mainWindow.setFocusable(true);
@@ -550,6 +611,7 @@ function updateTrayMenu() {
     { label: 'AI Editor', enabled: false },
     { type: 'separator' },
     { label: 'Open assistant for clipboard', click: () => showWidgetWithText(clipboard.readText(), true) },
+    { label: 'Open writing workspace', click: createEditorWindow },
     { label: 'Undo last replacement', click: undoLastReplacement },
     { label: isPaused(config) ? `Paused until ${new Date(config.pausedUntil).toLocaleString()}` : 'Automatic popups active', enabled: false },
     { label: 'Pause assistant', submenu: [
