@@ -262,7 +262,7 @@ export default function FloatingWidget({ config }) {
         </section>
       ) : (
         <section className="suggestion-panel">
-          <div className="suggestion-heading"><div><span>{isGenerating ? 'Checking copied text' : 'Ready for review'}</span><strong>{replyLabels[activeAction] ?? actions.find(({ id }) => id === activeAction)?.label}{activeAction === 'translate' ? ` → ${translationTarget}` : ` · ${toneLabels[tone] ?? tone}`}</strong></div>{!isGenerating && <button className="text-button" onClick={() => requestSuggestion()} disabled={isReplacing}><RefreshCw size={14} />Try again</button>}</div>
+          <div className="suggestion-heading"><div><span>{isGenerating ? 'Checking copied text' : 'Ready for review'}</span><strong>{replyLabels[activeAction] ?? actions.find(({ id }) => id === activeAction)?.label}{activeAction === 'grammar' ? '' : activeAction === 'translate' ? ` → ${translationTarget}` : ` · ${toneLabels[tone] ?? tone}`}</strong></div>{!isGenerating && <button className="text-button" onClick={() => requestSuggestion()} disabled={isReplacing}><RefreshCw size={14} />Try again</button>}</div>
           {suggestion
             ? <>
               <div className="preview-tabs" aria-label="Preview mode">{[['after', 'After'], ['before', 'Before'], ['changes', 'Changes']].map(([id, label]) => <button key={id} aria-pressed={preview === id} onClick={() => setPreview(id)}>{label}</button>)}</div>

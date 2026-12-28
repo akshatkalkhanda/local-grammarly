@@ -1,16 +1,16 @@
-import { createGenerationRequest } from './generation.js';
-import { isPaused, pauseDeadline } from '../src/writing.js';
+import { generateText } from './suggestion.js';
+import { isPaused, pauseDeadline, writingModels } from '../src/writing.js';
 import { DEFAULT_CONFIG, sanitizeConfig } from './config.js';
 import { readSettings, writeSettings } from './settings-store.js';
 import { isUrlOnlyText, shouldSuppressPopup, readBrowserUrl } from './exclusions.js';
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, session, systemPreferences, Tray } from 'electron';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { readFile, writeFile } from 'fs/promises';
+import { readFile, rename, writeFile } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { readGenerationStream, validateCompletion, validateUrl } from './ollama.js';
-import { activateMacApp, sendMacCommandKey, isMacInputPermissionError, parseFrontmostPid, readFrontmostMacApp } from './macos-app.js';
+import { readGenerationStream, validateUrl } from './ollama.js';
+import { activateMacApp, sendMacCommandKey, isMacInputPermissionError, parseFrontmostPid, readFrontmostMacApp, readPasteboard } from './macos-app.js';
 import { ReplacementError, replaceSelection } from './replacement.js';
 import { isAutomaticCheckCandidate } from './popup-policy.js';
 import { createTextDocument } from '../src/text-document.js';
@@ -18,6 +18,10 @@ import { createTextDocument } from '../src/text-document.js';
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Two running copies would both answer the same clipboard change.
+const ownsInstance = app.requestSingleInstanceLock();
+if (!ownsInstance) app.quit();
 
 const legacyUserData = app.getPath('userData');
 // Keep preferences in one location across development and packaged builds.
@@ -45,6 +49,7 @@ let selectionId = 0;
 let openingWidget = false;
 let suppressClipboardUntil = 0;
 let checkingExclusions = false;
+let showingProblem = false;
 const activeGenerations = new Map();
 
 
@@ -79,11 +84,19 @@ async function loadHistory() {
   }
 }
 
-async function saveHistory() {
-  await writeFile(historyPath(), JSON.stringify(history, null, 2), { mode: 0o600 });
+let historySaveQueue = Promise.resolve();
+function saveHistory() {
+  const save = historySaveQueue.then(async () => {
+    const temp = `${historyPath()}.tmp`;
+    await writeFile(temp, JSON.stringify(history, null, 2), { mode: 0o600 });
+    await rename(temp, historyPath());
+  });
+  historySaveQueue = save.catch(() => {});
+  return save;
 }
 
 async function addHistory(entry) {
+  if (config.saveHistory === false) return;
   history = [entry, ...history].slice(0, 30);
   try { await saveHistory(); }
   catch (error) { console.error('Could not save local history:', error); }
@@ -281,64 +294,52 @@ async function showWidgetWithText(text, focus = false, sourceApp = undefined) {
 }
 
 
-function cleanSuggestion(value) {
-  let text = String(value ?? '').trim();
-  text = text.replace(/^```(?:text|markdown)?\s*/i, '').replace(/\s*```$/, '').trim();
-  text = text.replace(/^(?:here(?:'s| is)\s+(?:the\s+)?(?:revised|corrected|improved|rewritten|edited)\s+(?:text|version|statement)(?:\s+is)?|(?:revised|corrected|improved|rewritten|edited)\s+(?:text|version|statement))\s*:\s*/i, '');
-  return text.replace(/^"([\s\S]*)"$/, '$1').trim();
+// Show problems separately; error text must never become text to correct.
+async function showProblem(message) {
+  showingProblem = true;
+  try {
+    app.focus({ steal: true });
+    await dialog.showMessageBox({ type: 'warning', title: 'AI Editor', message, buttons: ['OK'] });
+  } catch (error) { console.error('Could not show a message:', error); }
+  finally { showingProblem = false; }
 }
 
-async function generateSuggestion(action, text, tone, customInstruction, translationTarget, writingGoals) {
-  const request = createGenerationRequest(config, action, text, tone, customInstruction, translationTarget, writingGoals);
+// A long document may take minutes, so only silence counts as a timeout.
+const MODEL_IDLE_TIMEOUT = 90_000;
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 60_000);
-  try {
-    const response = await fetch(`${config.url}/api/generate`, {
-      method: 'POST',
-      redirect: 'error',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        model: config.model,
-        system: request.system,
-        prompt: request.prompt,
-        stream: false,
-        think: false,
-        keep_alive: '30m',
-        options: request.options
-      })
-    });
-    if (!response.ok) throw new Error(`Ollama returned ${response.status}.`);
-    const data = await response.json();
-    validateCompletion(data);
-    return cleanSuggestion(data.response);
-  } finally {
-    clearTimeout(timeout);
-  }
+async function runGeneration(input, onChunk, controller = new AbortController()) {
+  const { url, model } = config;
+  const { request, suggestion } = await generateText(config, input, async ({ system, prompt, options }, onPart) => {
+    let timeout;
+    const waitForModel = () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => controller.abort(), MODEL_IDLE_TIMEOUT);
+    };
+    waitForModel();
+    try {
+      controller.signal.throwIfAborted();
+      const response = await fetch(`${url}/api/generate`, {
+        method: 'POST',
+        redirect: 'error',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({ model, system, prompt, stream: true, think: false, keep_alive: '30m', options })
+      });
+      if (!response.ok || !response.body) throw new Error(`Ollama returned ${response.status}.`);
+      const result = await readGenerationStream(response.body, chunk => { waitForModel(); onPart(chunk); });
+      controller.signal.throwIfAborted();
+      return result;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }, onChunk);
+  return { request, suggestion };
 }
 
-async function streamSuggestion(action, text, tone, customInstruction, translationTarget, onChunk, controller = new AbortController(), writingGoals) {
-  const request = createGenerationRequest(config, action, text, tone, customInstruction, translationTarget, writingGoals);
-  const timeout = setTimeout(() => controller.abort(), 60_000);
-  try {
-    const response = await fetch(`${config.url}/api/generate`, {
-      method: 'POST',
-      redirect: 'error',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({ model: config.model, system: request.system, prompt: request.prompt, stream: true, think: false, keep_alive: '30m', options: request.options })
-    });
-    if (!response.ok || !response.body) throw new Error(`Ollama returned ${response.status}.`);
-    const result = await readGenerationStream(response.body, onChunk);
-    controller.signal.throwIfAborted();
-    const suggestion = cleanSuggestion(result);
-    if (!suggestion) throw new Error('Ollama returned an empty suggestion.');
-    await addHistory({ id: `${Date.now()}-${Math.random().toString(16).slice(2)}`, createdAt: new Date().toISOString(), action: request.action, tone: request.tone, translationTarget: action === 'translate' ? translationTarget : undefined, original: request.source, suggestion });
-    return suggestion;
-  } finally {
-    clearTimeout(timeout);
-  }
+async function streamSuggestion(input, onChunk, controller) {
+  const { request, suggestion } = await runGeneration(input, onChunk, controller);
+  await addHistory({ id: `${Date.now()}-${Math.random().toString(16).slice(2)}`, createdAt: new Date().toISOString(), action: request.action, tone: request.tone, translationTarget: input.action === 'translate' ? input.translationTarget : undefined, original: request.source, suggestion });
+  return suggestion;
 }
 
 const POWERSHELL_FOREGROUND = 'Add-Type "using System;using System.Runtime.InteropServices;public class LgWin{[DllImport(\\"user32.dll\\")]public static extern IntPtr GetForegroundWindow();[DllImport(\\"user32.dll\\")]public static extern bool SetForegroundWindow(IntPtr h);}";';
@@ -408,31 +409,39 @@ const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, mill
 async function captureSelectionAndShow({ focus = true, showError = false } = {}) {
   if (isCapturingCopy) return;
   isCapturingCopy = true;
-  const previousClipboard = clipboard.readText();
-  clipboard.clear();
+  const onMac = process.platform === 'darwin';
+  const previousClipboard = onMac ? '' : clipboard.readText();
+  let problem = '';
   try {
+    // macOS reports each copy, so images and files stay on the clipboard if
+    // nothing is selected. Other platforms need an empty clipboard to compare.
+    const before = onMac ? await readPasteboard(execFileAsync) : null;
+    if (!onMac) clipboard.clear();
     previousApp = await captureFrontmostApp();
     await wait(100);
     await simulateCommandKey('c');
-    for (let attempt = 0; attempt < 20; attempt += 1) {
+    for (let attempt = 0; attempt < (onMac ? 10 : 20); attempt += 1) {
       await wait(50);
+      if (before && (await readPasteboard(execFileAsync)).changeCount === before.changeCount) continue;
       const text = clipboard.readText();
       if (text) {
         lastClipboardText = text;
-        showWidgetWithText(text, focus, previousApp);
+        await showWidgetWithText(text, focus, previousApp);
         return;
       }
+      if (before) break;
     }
-    clipboard.writeText(previousClipboard);
-    if (showError) showWidgetWithText('No text was copied. Select text, then allow Accessibility access for AI Editor.', true);
+    if (!onMac) clipboard.writeText(previousClipboard);
+    problem = 'No text was copied. Select some text, and check that AI Editor has Accessibility access.';
   } catch (error) {
     console.error('Selection capture failed:', error);
-    clipboard.writeText(previousClipboard);
-    if (showError) showWidgetWithText('AI Editor needs Accessibility permission in macOS Privacy & Security.', true);
+    if (!onMac) clipboard.writeText(previousClipboard);
+    problem = 'AI Editor could not copy the selection. Check its Accessibility and Automation permissions in macOS Privacy & Security.';
   } finally {
     // Prevent the synthetic ⌘C from recursively invoking the global shortcut.
     setTimeout(() => { isCapturingCopy = false; }, 120);
   }
+  if (showError) await showProblem(problem);
 }
 
 function writeAssistantClipboard(text) {
@@ -475,11 +484,11 @@ function registerIpc() {
     const response = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(5_000), redirect: 'error' });
     if (!response.ok) throw new Error(`Ollama returned ${response.status}.`);
     const data = await response.json();
-    return (data.models ?? []).map(({ name }) => name).filter(Boolean);
+    return writingModels(data.models);
   });
-  ipcMain.handle('ollama:generate', (_event, { action, text, tone, customInstruction, translationTarget, writingGoals }) => generateSuggestion(action, text, tone, customInstruction, translationTarget, writingGoals));
+  ipcMain.handle('ollama:generate', async (_event, input) => (await runGeneration(input)).suggestion);
   ipcMain.on('ollama:cancel', (event) => activeGenerations.get(event.sender.id)?.abort());
-  ipcMain.on('ollama:generate-stream', (event, { requestId, action, text, tone, customInstruction, translationTarget, writingGoals }) => {
+  ipcMain.on('ollama:generate-stream', (event, { requestId, ...input }) => {
     const sender = event.sender;
     const senderId = sender.id;
     activeGenerations.get(senderId)?.abort();
@@ -490,9 +499,9 @@ function registerIpc() {
     const send = (message) => {
       if (!sender.isDestroyed()) sender.send('ollama:stream-response', { requestId, ...message });
     };
-    streamSuggestion(action, text, tone, customInstruction, translationTarget, (chunk) => {
+    streamSuggestion(input, (chunk) => {
       if (!controller.signal.aborted) send({ type: 'chunk', chunk });
-    }, controller, writingGoals).then((suggestion) => {
+    }, controller).then((suggestion) => {
       send({ type: 'done', suggestion });
     }).catch((error) => {
       send({ type: 'error', message: error.name === 'AbortError'
@@ -549,7 +558,7 @@ function registerIpc() {
       await replaceSelection({ target, original, replacement: newText, clipboard,
         currentTarget: captureFrontmostApp, activate: activateSourceApp,
         key: simulateCommandKey, pause: wait, sameTarget });
-      lastReplacement = { expiresAt: Date.now() + 60_000 };
+      lastReplacement = { target, expiresAt: Date.now() + 60_000 };
       return { ok: true };
     } catch (error) {
       console.error('Paste-back failed:', error);
@@ -579,12 +588,22 @@ function registerIpc() {
 }
 
 async function undoLastReplacement() {
-  if (!lastReplacement || lastReplacement.expiresAt < Date.now()) return;
+  if (!lastReplacement || lastReplacement.expiresAt < Date.now()) {
+    return showProblem('There is no replacement from the last minute to undo.');
+  }
+  const { target } = lastReplacement;
   try {
+    // Never send Undo to whichever app happens to be in front.
+    if (!sameTarget(target, await captureFrontmostApp())) {
+      await activateSourceApp(target);
+      await wait(150);
+      if (!sameTarget(target, await captureFrontmostApp())) throw new Error('The edited app did not regain focus.');
+    }
     await simulateCommandKey('z');
     lastReplacement = null;
   } catch (error) {
     console.error('Undo failed:', error);
+    await showProblem('Could not undo in the app where the text was replaced. Open that app and press Command + Z.');
   }
 }
 
@@ -627,6 +646,7 @@ function updateTrayMenu() {
 }
 
 app.whenReady().then(async () => {
+  if (!ownsInstance) return;
   await loadConfig();
   await loadHistory();
   // This is a menu-bar writing utility. Its hidden popup should not look broken when clicked in the Dock.
@@ -657,9 +677,11 @@ app.whenReady().then(async () => {
     const currentText = clipboard.readText();
     if (!currentText || currentText === lastClipboardText) return;
     lastClipboardText = currentText;
-    if (!isAutomaticCheckCandidate(currentText) || isPaused(config) || BrowserWindow.getFocusedWindow()) return;
+    if (!isAutomaticCheckCandidate(currentText, config.skipSensitive !== false) || isPaused(config) || BrowserWindow.getFocusedWindow()) return;
     checkingExclusions = true;
     try {
+      if (process.platform === 'darwin' && config.skipSensitive !== false
+          && (await readPasteboard(execFileAsync)).isPrivate) return;
       const source = await captureFrontmostApp();
       const suppress = await shouldSuppressPopup(config, source,
         (target, kind) => readBrowserUrl(execFileAsync, target, kind));
@@ -679,13 +701,14 @@ app.whenReady().then(async () => {
 
   globalShortcut.register('CommandOrControl+Shift+Space', () => captureSelectionAndShow({ showError: true }));
 
+  app.on('second-instance', createSettingsWindow);
   app.on('activate', () => {
     // Clicking the inactive suggestion panel may activate Electron on macOS.
     // Opening Settings here would steal the source editor's keyboard focus.
     // Hiding the panel for paste-back can coincide with an activation event.
     // Do not create a focusable Settings window in the middle of restoring
     // the source app and verifying its selection.
-    if (isReplacing || isPasting || openingWidget || mainWindow?.isVisible()) return;
+    if (showingProblem || isReplacing || isPasting || openingWidget || mainWindow?.isVisible()) return;
     createSettingsWindow();
   });
 });

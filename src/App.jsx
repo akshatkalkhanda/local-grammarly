@@ -8,6 +8,8 @@ const defaultConfig = {
   url: DEFAULT_OLLAMA_URL,
   model: DEFAULT_MODEL,
   autoSuggestOnCopy: true,
+  skipSensitive: true,
+  saveHistory: true,
   excludedApps: [],
   excludedWebsites: [],
   presets: [],

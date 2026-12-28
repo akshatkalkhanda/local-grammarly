@@ -27,3 +27,8 @@ export function normalizeDictionary(value = []) {
   if (words.length > 200 || words.some(word => word.length > 80 || /[\r\n]/.test(word))) throw new Error('Use up to 200 dictionary entries, each at most 80 characters.');
   return words;
 }
+// Ollama also lists speech and embedding models, which cannot rewrite text.
+export function writingModels(models = []) {
+  return models.filter(({ capabilities }) => !Array.isArray(capabilities) || capabilities.includes('completion'))
+    .map(({ name }) => name).filter(Boolean);
+}

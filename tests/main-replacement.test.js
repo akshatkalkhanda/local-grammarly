@@ -9,9 +9,17 @@ import { replaceSelection, ReplacementError } from '../electron/replacement.js';
 
 // Run the production main-process handlers with disposable Electron/OS adapters.
 // This exercises event ordering; it does not emulate AppKit or macOS permissions.
-async function harness() {
+async function harness({ ownsInstance = true, config = {}, pasteboard = {}, selectionEmpty = false } = {}) {
+  let quits = 0;
+  const messages = [];
+  const sent = [];
+  let frontPid = 10;
+  let changeCount = 1;
   const app = new EventEmitter();
   let startup;
+  app.requestSingleInstanceLock = () => ownsInstance;
+  app.quit = () => { quits += 1; };
+  app.focus = () => {};
   app.getPath = () => '/tmp/disposable-ai-editor';
   app.whenReady = () => ({ then: callback => { startup = callback; } });
   app.dock = { hide() {} };
@@ -20,7 +28,7 @@ async function harness() {
   class Window extends EventEmitter {
     constructor(options) {
       super(); this.options = options; this.visible = false;
-      this.webContents = { id: windows.length + 1, setWindowOpenHandler() {}, on() {}, send() {} };
+      this.webContents = { id: windows.length + 1, setWindowOpenHandler() {}, on() {}, send: (channel, value) => sent.push({ channel, value }) };
       windows.push(this);
       if (options.title) settingsActivationPending = true;
     }
@@ -38,7 +46,9 @@ async function harness() {
   let field = 'I has a apple today.';
   let focused = true;
   let pastes = 0;
-  const clipboard = { readText: () => text, writeText: value => { text = value; }, clear: () => { text = ''; } };
+  let clears = 0;
+  const undone = [];
+  const clipboard = { readText: () => text, writeText: value => { text = value; }, clear: () => { clears += 1; text = ''; } };
   const sandbox = {
     console, process: { platform: 'darwin', pid: 99, env: {} }, path, fileURLToPath,
     app, BrowserWindow: Window, clipboard, systemPreferences: { isTrustedAccessibilityClient: () => true },
@@ -46,17 +56,20 @@ async function harness() {
     ipcMain: { handle: (name, callback) => handlers.set(name, callback), on: (name, callback) => handlers.set(name, callback) },
     globalShortcut: { register: (name, callback) => shortcuts.set(name, callback) },
     nativeImage: { createFromPath: () => ({ setTemplateImage() {} }) },
-    Tray: class { setContextMenu() {} setToolTip() {} on() {} }, Menu: { buildFromTemplate: value => value },
-    DEFAULT_CONFIG: {}, sanitizeConfig: value => value, readSettings: async () => ({ config: {} }),
+    dialog: { showMessageBox: async options => { messages.push(options.message); } },
+    readPasteboard: async () => ({ changeCount, isPrivate: false, ...pasteboard }),
+    Tray: class { setContextMenu(menu) { sandbox.menu = menu; } setToolTip() {} on() {} }, Menu: { buildFromTemplate: value => value },
+    DEFAULT_CONFIG: {}, sanitizeConfig: value => value, readSettings: async () => ({ config }),
     readFile: async () => '[]', promisify: () => async () => ({}), execFile() {},
     setInterval: callback => { intervals.push(callback); },
     setTimeout: (callback, delay) => { if (delay === 0) timers.push(callback); else callback(); },
-    readFrontmostMacApp: async () => focused ? { pid: 10 } : null,
-    activateMacApp: async () => { focused = true; },
+    readFrontmostMacApp: async () => focused ? { pid: frontPid } : null,
+    activateMacApp: async (_exec, pid) => { focused = true; frontPid = pid; },
     sendMacCommandKey: async (_exec, key) => {
       // Opening Settings while the source is being restored steals focus.
       if (settingsActivationPending) { focused = false; settingsActivationPending = false; }
-      if (focused && key === 'c') text = field;
+      if (focused && key === 'c' && !selectionEmpty) { text = field; changeCount += 1; }
+      if (key === 'z') undone.push(frontPid);
       if (focused && key === 'v') { field = text; pastes += 1; }
     },
     screen: { getCursorScreenPoint: () => ({ x: 100, y: 100 }), getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 900 } }) },
@@ -70,9 +83,13 @@ async function harness() {
   code = code.replace(/^import .*;\n/gm, '').replaceAll('import.meta.url', JSON.stringify(new URL('../electron/main.js', import.meta.url).href));
   vm.runInNewContext(code, sandbox);
   await startup();
+  if (!ownsInstance) return { windows, get quits() { return quits; } };
   await handlers.get('widget-ready')();
   return {
-    windows, shortcuts, timers,
+    windows, shortcuts, timers, messages, sent, undone,
+    get clears() { return clears; }, get clipboard() { return text; }, set clipboard(value) { text = value; },
+    switchApp(pid) { frontPid = pid; },
+    menu: label => sandbox.menu.find(item => item.label === label).click(),
     async copy(value = field) { text = value; await intervals[1](); },
     replace: () => handlers.get('widget:replace-text')({}, { selectionId: 1, original: 'I has a apple today.', suggestion: 'I have an apple today.' }),
     activate: () => app.emit('activate'),
@@ -96,4 +113,48 @@ test('ordinary activation with no visible popup still opens Settings', async () 
   app.activate();
   assert.equal(app.windows.length, 2);
   assert.equal(app.windows[1].options.title, 'AI Editor Settings');
+});
+
+test('a second copy quits without creating windows', async () => {
+  const app = await harness({ ownsInstance: false });
+  assert.equal(app.quits, 1);
+  assert.equal(app.windows.length, 0);
+});
+
+test('Undo returns to the edited app instead of the app in front', async () => {
+  const app = await harness();
+  await app.copy();
+  await app.replace();
+  app.switchApp(77);
+  await app.menu('Undo last replacement');
+  assert.deepEqual(app.undone, [10]);
+  await app.menu('Undo last replacement');
+  assert.deepEqual(app.undone, [10], 'one replacement can only be undone once');
+  assert.match(app.messages[0], /no replacement/);
+});
+
+test('a failed shortcut keeps the clipboard and never sends its error for correction', async () => {
+  const app = await harness({ selectionEmpty: true });
+  app.clipboard = 'kept';
+  await app.shortcuts.get('CommandOrControl+Shift+Space')();
+  assert.equal(app.clears, 0);
+  assert.equal(app.clipboard, 'kept');
+  assert.equal(app.sent.some(message => message.channel === 'text-selected'), false);
+  assert.match(app.messages[0], /No text was copied/);
+});
+
+test('the shortcut opens the selected text', async () => {
+  const app = await harness();
+  await app.shortcuts.get('CommandOrControl+Shift+Space')();
+  assert.equal(app.sent.find(message => message.channel === 'text-selected').value.text, 'I has a apple today.');
+  assert.equal(app.messages.length, 0);
+});
+
+test('password-manager copies stay quiet unless the user turns the check off', async () => {
+  const quiet = await harness({ pasteboard: { isPrivate: true } });
+  await quiet.copy();
+  assert.equal(quiet.windows[0].isVisible(), false);
+  const allowed = await harness({ pasteboard: { isPrivate: true }, config: { skipSensitive: false } });
+  await allowed.copy();
+  assert.equal(allowed.windows[0].isVisible(), true);
 });

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, Clipboard, Clock3, Database, LockKeyhole, RefreshCw, Save, Server, Trash2, SlidersHorizontal, PenLine, ShieldCheck } from 'lucide-react';
 import { DEFAULT_OLLAMA_URL, DEFAULT_MODEL } from '../OllamaService';
+import { writingModels } from '../writing';
 import BrandMark from './BrandMark';
 import PauseControl from './PauseControl';
 
@@ -33,10 +34,10 @@ export default function MainConfigUI({ config, setConfig }) {
       const desktop = window.electronAPI;
       const models = desktop
         ? await desktop.getModels(url)
-        : (await fetch(`${url.replace(/\/$/, '')}/api/tags`, { signal: AbortSignal.timeout(5_000), redirect: 'error' }).then((response) => {
+        : writingModels((await fetch(`${url.replace(/\/$/, '')}/api/tags`, { signal: AbortSignal.timeout(5_000), redirect: 'error' }).then((response) => {
           if (!response.ok) throw new Error(`Ollama returned ${response.status}.`);
           return response.json();
-        })).models?.map(({ name }) => name) ?? [];
+        })).models);
       if (requestId !== modelRequest.current) return;
       setAvailableModels(models);
       setStatus({ kind: 'online', text: models.length ? `${models.length} model${models.length === 1 ? '' : 's'} available` : 'Connected — no models installed' });
@@ -54,12 +55,12 @@ export default function MainConfigUI({ config, setConfig }) {
 
   useEffect(() => {
     const desktop = window.electronAPI;
-    if (!desktop) return;
-    desktop.getHistory().then(setHistory).catch(() => {});
-  }, []);
+    if (!desktop || category !== 'history') return;
+    desktop.getHistory().then(setHistory).catch(() => setSaveMessage('Could not load local history.'));
+  }, [category]);
 
   const update = (event) => setConfig({ ...config, [event.target.name]: event.target.value });
-  const reset = () => setConfig({ url: DEFAULT_OLLAMA_URL, model: DEFAULT_MODEL, systemPrompt: defaultPrompt, autoSuggestOnCopy: true, personalDictionary: [], presets: [], excludedApps: [], excludedWebsites: [] });
+  const reset = () => setConfig({ url: DEFAULT_OLLAMA_URL, model: DEFAULT_MODEL, systemPrompt: defaultPrompt, autoSuggestOnCopy: true, skipSensitive: true, saveHistory: true, personalDictionary: [], presets: [], excludedApps: [], excludedWebsites: [] });
 
   const save = async () => {
     setIsSaving(true);
@@ -121,6 +122,8 @@ export default function MainConfigUI({ config, setConfig }) {
 
       <section hidden={category !== 'privacy'} className="settings-card">
         <div className="settings-card-heading"><div><h2>Popup exclusions</h2><p>Skip automatic popups in these apps and websites. The keyboard shortcut and tray menu still open the assistant manually.</p></div></div>
+        <label className="settings-field auto-suggest-toggle"><span><input type="checkbox" name="skipSensitive" checked={config.skipSensitive !== false} onChange={(event) => setConfig({ ...config, skipSensitive: event.target.checked })} /> Skip passwords, commands and code</span></label>
+        <p className="field-help">Ignores copies that a password manager marks as private, and text that looks like a password, terminal command, log or code. The pattern check is a best guess, not a guarantee.</p>
         <p className="field-help">URL-only text is always skipped, including when opened manually. Text containing a sentence and a link can still receive suggestions.</p>
         <label className="settings-field"><span>Excluded apps</span><textarea name="excludedApps" rows={4} value={Array.isArray(config.excludedApps) ? config.excludedApps.join('\n') : config.excludedApps ?? ''} onChange={update} placeholder={'Terminal\niTerm2\ncom.apple.Terminal'} /></label>
         <p className="field-help">One exact app name or bundle ID per line. Use Terminal or iTerm2 to silence your terminal.</p>
@@ -143,7 +146,7 @@ export default function MainConfigUI({ config, setConfig }) {
 
       <section hidden={category !== 'writing'} className="settings-card"><div className="settings-card-heading"><div><h2>Personal dictionary</h2><p>Names, company vocabulary and technical terms the model should preserve. One word or phrase per line.</p></div></div><label className="settings-field"><span>Preserved terms</span><textarea name="personalDictionary" rows={5} value={Array.isArray(config.personalDictionary) ? config.personalDictionary.join('\n') : config.personalDictionary ?? ''} onChange={update} placeholder={'censhare\nKubernetes\nAkshat'} /></label><p className="field-help">Up to 200 entries, 80 characters each. This guides the model; always review its output. Save settings to apply.</p></section>
 
-      <section hidden={category !== 'history'} className="settings-card history-card"><div className="settings-card-heading"><div><h2><Clock3 size={15} />Local history</h2><p>Your last 30 completed suggestions are stored only on this device.</p></div>{history.length > 0 && <button className="text-button danger" onClick={clearHistory}><Trash2 size={14} />Clear history</button>}</div>{history.length ? <div className="history-list">{history.slice(0, 5).map((item) => <article className="history-item" key={item.id}><div><strong>{item.action} · {item.tone}</strong><span>{item.suggestion}</span></div><button className="icon-button" onClick={() => copyHistoryItem(item.suggestion)} title="Copy suggestion"><Clipboard size={15} /></button></article>)}</div> : <p className="history-empty">Completed suggestions will appear here. After replacing text, use the tray menu’s “Undo last replacement” within one minute.</p>}</section>
+      <section hidden={category !== 'history'} className="settings-card history-card"><div className="settings-card-heading"><div><h2><Clock3 size={15} />Local history</h2><p>Your last 30 completed suggestions are stored only on this device.</p></div>{history.length > 0 && <button className="text-button danger" onClick={clearHistory}><Trash2 size={14} />Clear history</button>}</div><label className="settings-field auto-suggest-toggle"><span><input type="checkbox" name="saveHistory" checked={config.saveHistory !== false} onChange={(event) => setConfig({ ...config, saveHistory: event.target.checked })} /> Save new suggestions to history</span></label><p className="field-help">History includes your original text and is not encrypted. Turning this off keeps existing items until you clear them. Click Save settings to apply.</p>{history.length ? <div className="history-list">{history.map((item) => <article className="history-item" key={item.id}><div><strong>{item.action} · {item.tone}</strong><span>{item.suggestion}</span></div><button className="icon-button" onClick={() => copyHistoryItem(item.suggestion)} title="Copy suggestion"><Clipboard size={15} /></button></article>)}</div> : <p className="history-empty">Completed suggestions will appear here. After replacing text, use the tray menu’s “Undo last replacement” within one minute.</p>}</section>
 
       <footer className="settings-footer" role="group" aria-label="Save settings"><span role="status" aria-live="polite" className={saveMessage.startsWith('Saved') ? 'saved-message success' : 'saved-message'}>{saveMessage}</span><button className="secondary-button" onClick={reset}>Restore defaults</button><button className="primary-button" onClick={save} disabled={isSaving || modelMissing}><Save size={16} />{isSaving ? 'Saving…' : 'Save settings'}</button></footer>
       </div>

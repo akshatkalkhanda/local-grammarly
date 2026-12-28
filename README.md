@@ -35,10 +35,6 @@ document title provides the suggested filename; it is not added to the text.
 Export preserves the accepted draft exactly, including spacing and line breaks.
 Unaccepted suggestions are excluded. Browser previews download the text file.
 
-The [Grammarly reference investigation](docs/research/grammarly/README.md) records the
-REA evidence, implementation choices and limits. The app uses its own interface and
-your Ollama model; it does not reproduce Grammarly’s proprietary suggestion engine.
-
 
 ## Start here
 
@@ -241,7 +237,7 @@ In the popup's writing actions, choose **Normal**, **Emojified ✨**, **Friendly
 
 Use the custom instruction field for directions such as “Use British English”, “Keep product names unchanged” or “Keep it under 80 words”. These guide the model; always check the result.
 
-Tone, translation language and selected preset are remembered automatically. Manually typed custom instructions last for the current session. Typing in that field can give the popup focus and cause some editors to lose their selection; use manual Copy/paste if necessary.
+Tone, translation language and selected preset are remembered automatically. **Correct** and automatic checks ignore the tone and keep your own; tone applies to the other actions. Manually typed custom instructions last for the current session. Typing in that field can give the popup focus and cause some editors to lose their selection; use manual Copy/paste if necessary.
 
 ### Saved writing presets and favorites
 
@@ -273,6 +269,10 @@ Reply drafts offer **Copy**. Paste into the actual reply field, review the facts
 Use **Pause assistant** in the menu, popup footer or Settings. Choose **15 minutes**, **1 hour**, or **Until tomorrow (midnight)**. **Resume now** ends the pause early.
 
 Pausing closes the current popup and cancels generation. The deadline survives restarts. Copies made while paused are not replayed afterward. Manual opening through the menu or shortcut remains available.
+
+### Skip passwords, commands and code
+
+Automatic popups ignore copies that a password manager marks as private, and text that looks like a password, terminal command, log or code. The pattern check is a best guess and can miss some. Turn it off with **Skip passwords, commands and code** in **Settings → Privacy**. The menu and shortcut still open any text.
 
 ### Exclude apps and websites
 
@@ -313,9 +313,9 @@ Up to 200 entries of 80 characters each are supported. They guide the model to p
 
 ### History and Undo
 
-**Local history** shows the five newest completed suggestions; reopen Settings to refresh it. The app stores the last 30, including original text. **Clear history** clears that saved list.
+**Local history** shows the last 30 completed suggestions, including original text. Turn off **Save new suggestions to history** to stop saving; existing items stay until you choose **Clear history**.
 
-For Undo, use **Command + Z in the original app immediately after replacement**. The menu's **Undo last replacement** is available within one minute of a replacement attempt, but sends Command + Z to the currently focused app. Avoid using it after switching apps or making unrelated edits.
+For Undo, use **Command + Z in the original app immediately after replacement**. The menu's **Undo last replacement** is available within one minute of a replacement attempt, and returns to the app that was edited before sending Command + Z. It undoes that app's latest edit, so avoid it after making other changes there.
 
 ## 9. Update the app
 
@@ -382,11 +382,11 @@ If you use Ollama only through its CLI, `ollama serve` starts the server. Leave 
 - **Clipboard monitoring:** while running, the app detects changes to copied plain text. Automatic suggestions send that text to your configured Ollama endpoint. Disable automatic suggestions when you want generation only after choosing an action; clipboard detection still runs.
 - **Local endpoints:** the desktop app accepts only loopback HTTP/HTTPS URLs (`localhost`, `127.0.0.1`, `[::1]`). It rejects credentials, query strings, fragments and redirects. It does not fetch remote fonts.
 - **Local models:** a localhost endpoint can still use an Ollama cloud model or a forwarding proxy. For local processing, select a downloaded local model. See [Ollama's local-only configuration](https://docs.ollama.com/faq#how-do-i-disable-ollama-cloud-features) if you also want to disable its cloud features.
-- **Saved text:** history contains original text and suggestions in plaintext, without encryption. There is no disable-history option. Settings are stored at `~/Library/Application Support/AI Editor/settings.json`; legacy settings migrate when that file is absent. History uses Electron's original user-data folder, typically `AI Editor` for packaged builds or `grammerly-clone` for development builds.
+- **Saved text:** history contains original text and suggestions in plaintext, without encryption. You can turn history off in Settings → History. Settings are stored at `~/Library/Application Support/AI Editor/settings.json`; legacy settings migrate when that file is absent. History uses Electron's original user-data folder, typically `AI Editor` for packaged builds or `grammerly-clone` for development builds.
 - **Exclusions:** the app samples the foreground app after noticing a copy. Rapidly switching apps or tabs can affect attribution. Exclusions are a popup-control feature, not a security boundary.
 - **Replacement:** the app checks source-app identity and selected text before attempting paste. It cannot distinguish identical selections in different documents of the same app, or prove that an editor accepted the paste. Some rich editors, remote desktops and apps that clear selections may require manual pasting.
 - **Clipboard helper:** the selection shortcut temporarily clears the clipboard. If copying fails, it restores only plain text; rich clipboard contents may be lost. Use normal Command + C when that matters.
-- **Length and quality:** selections over 20,000 JavaScript string characters are rejected. Smaller selections can still exceed a model's capacity or output limit. Generation times out after 60 seconds; model-list checks after five seconds. AI can change meaning or invent details.
+- **Length and quality:** selections over 20,000 JavaScript string characters are rejected. Text over 2,000 characters is edited in passages, so the model does not see the whole document at once. Generation stops if the model is silent for 90 seconds; model-list checks after five seconds. AI can change meaning or invent details.
 - **Platform:** macOS is the supported desktop target. There is no browser extension, system-wide typing monitor or automatic replacement.
 
 ## Build from source (developer guide)

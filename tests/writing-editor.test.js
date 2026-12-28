@@ -127,6 +127,38 @@ test('dismissed edits stay out of Apply to document', async t => {
     assert.equal(ui.externalReplacements, 0);
 });
 
+test('accepting one change keeps the others, and undo restores the review', async t => {
+    const ui = await mount(t, 'They is here. I has tea. We was late.');
+    await ui.click('Review writing');
+    await act(async () => ui.requests[0].resolve('They are here. I have tea. We were late.'));
+    await ui.click('Accept change');
+    assert.equal(ui.draft(), 'They are here. I has tea. We was late.');
+    assert.equal(document.querySelectorAll('.writing-change').length, 2);
+    await ui.click('Dismiss change');
+    await ui.click('Accept change');
+    assert.equal(ui.draft(), 'They are here. I has tea. We were late.');
+    assert.equal(ui.requests.length, 1);
+    await ui.click('Undo last apply');
+    assert.equal(ui.draft(), 'They are here. I has tea. We was late.');
+});
+
+test('undo during a review brings the change back', async t => {
+    const ui = await mount(t, 'They is here. I has tea.');
+    await ui.click('Review writing');
+    await act(async () => ui.requests[0].resolve('They are here. I have tea.'));
+    await ui.click('Accept change');
+    await ui.click('Undo last apply');
+    assert.equal(ui.draft(), 'They is here. I has tea.');
+    assert.equal(document.querySelectorAll('.writing-change').length, 2);
+    await ui.click('Apply to document');
+    assert.equal(ui.draft(), 'They are here. I have tea.');
+});
+
+test('the empty draft hint uses real line breaks', async t => {
+    await mount(t, '');
+    assert.equal(document.querySelector('.writing-draft').placeholder.includes('\\n'), false);
+});
+
 test('manual undo restores the last document edit and settings opens a separate window', async t => {
     let settingsOpened = 0;
     const ui = await mount(t, 'They is here.', { openSettings() { settingsOpened += 1; } });

@@ -37,6 +37,7 @@ export default function WritingEditor({ config }) {
     const [exporting, setExporting] = useState(false);
     const [preview, setPreview] = useState('after');
     const [dismissed, setDismissed] = useState([]);
+    const [accepted, setAccepted] = useState([]);
     const [clearPending, setClearPending] = useState(false);
     const [undoDraft, setUndoDraft] = useState(null);
     const version = useRef(0);
@@ -44,9 +45,9 @@ export default function WritingEditor({ config }) {
     const currentText = useRef(draft.text);
     const metrics = useMemo(() => writingMetrics(draft.text), [draft.text]);
     const changes = useMemo(() => result?.complete ? createReviewChanges(result.source, result.text) : [], [result]);
-    const visibleChanges = changes.filter(change => !dismissed.includes(change.id));
+    const visibleChanges = changes.filter(change => !dismissed.includes(change.id) && !accepted.includes(change.id));
     const reviewedText = result?.complete
-        ? applyReviewChanges(result.source, changes, visibleChanges.map(change => change.id))
+        ? applyReviewChanges(result.source, changes, [...accepted, ...visibleChanges.map(change => change.id)])
         : result?.text;
     const tooLong = draft.text.length > 20_000;
     useEffect(() => {
@@ -70,6 +71,7 @@ export default function WritingEditor({ config }) {
         setGenerating(false);
         setResult(null);
         setDismissed([]);
+        setAccepted([]);
     }
 
     function updateText(text) {
@@ -111,6 +113,8 @@ export default function WritingEditor({ config }) {
         setGenerating(true);
         setNotice('');
         setDismissed([]);
+        setAccepted([]);
+        setUndoDraft(null);
         setPreview('after');
         setResult({ source, text: '', action, complete: false });
         const isCurrent = () => request === version.current && currentText.current === source;
@@ -137,17 +141,40 @@ export default function WritingEditor({ config }) {
     }
 
     function apply(ids) {
-        if (!result?.complete || currentText.current !== result.source) {
+        // Changes always refer to the reviewed source, so earlier accepted edits are
+        // reapplied together with the new ones and the other suggestions stay valid.
+        if (!result?.complete || currentText.current !== applyReviewChanges(result.source, changes, accepted)) {
             invalidate();
             setNotice('Your draft changed. Review it again before applying suggestions.');
             return;
         }
         try {
-            const next = applyReviewChanges(result.source, changes, ids);
-            updateText(next);
-            setUndoDraft(draft);
-            setNotice('Applied to this document. Review again for more suggestions.');
+            const nextAccepted = [...accepted, ...ids];
+            const next = applyReviewChanges(result.source, changes, nextAccepted);
+            const remaining = visibleChanges.length - ids.length;
+            if (remaining > 0) {
+                currentText.current = next;
+                setDraft(current => ({ ...current, text: next }));
+                setAccepted(nextAccepted);
+                setClearPending(false);
+                setNotice(`Change accepted. ${remaining} left to review.`);
+            } else {
+                updateText(next);
+                setNotice('Applied to this document. Review again for more suggestions.');
+            }
+            setUndoDraft({ text: draft.text, accepted: remaining > 0 ? accepted : null });
         } catch (error) { setNotice(error.message); }
+    }
+
+    function undoApply() {
+        const previous = undoDraft;
+        if (previous.accepted && result?.complete) {
+            currentText.current = previous.text;
+            setDraft(current => ({ ...current, text: previous.text }));
+            setAccepted(previous.accepted);
+            setUndoDraft(null);
+        } else updateText(previous.text);
+        setNotice('Last applied edit undone.');
     }
 
     function clearDraft() {
@@ -169,13 +196,13 @@ export default function WritingEditor({ config }) {
                     <article className="writing-paper">
                         <input aria-label="Document title" className="writing-title" placeholder="Untitled document" maxLength={160} value={draft.title} onChange={event => setDraft(current => ({ ...current, title: event.target.value }))} />
                         <div className="writing-paper-rule" />
-                        <textarea aria-label="Document text" className="writing-draft" placeholder="A little space for your next big idea.\n\nStart writing, or paste a draft to make it clearer." value={draft.text} onChange={event => updateText(event.target.value)} spellCheck />
+                        <textarea aria-label="Document text" className="writing-draft" placeholder={'A little space for your next big idea.\n\nStart writing, or paste a draft to make it clearer.'} value={draft.text} onChange={event => updateText(event.target.value)} spellCheck />
                         {!draft.text && <div className="writing-empty-tip"><Sparkles size={16} /><span>Make it yours. Suggestions are ready when you are.</span></div>}
                     </article>
                     <footer className="writing-document-footer"><span>{metrics.words} words <i /> {metrics.characters} characters</span><span><Clock3 size={13} /> {metrics.readingTime} read</span></footer>
                     <div className="writing-privacy"><ShieldCheck size={14} /><p>Your draft is saved in this app’s local storage, without encryption. Writing actions send the document to your configured Ollama server. <strong>{config.url}</strong></p></div>
                     <div className="writing-clear">
-                        {undoDraft && <button onClick={() => { const previous = undoDraft; updateText(previous.text); setNotice('Last applied edit undone.'); }}>Undo last apply</button>}
+                        {undoDraft && <button onClick={undoApply}>Undo last apply</button>}
                         {clearPending ? <><span>Delete this saved draft?</span><button onClick={clearDraft}>Clear permanently</button><button onClick={() => setClearPending(false)}>Keep draft</button></> : <button disabled={!draft.text && !draft.title} onClick={() => setClearPending(true)}><Trash2 size={13} /> Clear draft</button>}
                     </div>
                 </section>
@@ -199,7 +226,7 @@ export default function WritingEditor({ config }) {
                     {tooLong && <p className="writing-alert" role="alert">Writing actions support up to 20,000 characters. Shorten this document to request a review.</p>}
                     {notice && <p className="writing-alert" role="status">{notice}</p>}
                     {result ? <section className="writing-review" aria-label="Suggested revision">
-                        <div className="writing-review-heading"><h2>{generating ? 'Working on your draft…' : result.text === result.source ? 'No changes suggested' : visibleChanges.length ? 'Suggested revision' : 'All changes dismissed'}</h2>{generating ? <button aria-label="Cancel editor generation" onClick={() => { invalidate(); setNotice('Generation cancelled.'); }}><X size={16} /></button> : <button onClick={() => { invalidate(); setNotice('Suggestions discarded. Your draft is unchanged.'); }}>Discard</button>}</div>
+                        <div className="writing-review-heading"><h2>{generating ? 'Working on your draft…' : result.text === result.source ? 'No changes suggested' : visibleChanges.length ? 'Suggested revision' : accepted.length ? 'Review complete' : 'All changes dismissed'}</h2>{generating ? <button aria-label="Cancel editor generation" onClick={() => { invalidate(); setNotice('Generation cancelled.'); }}><X size={16} /></button> : <button onClick={() => { invalidate(); setNotice('Suggestions discarded. Your draft is unchanged.'); }}>Discard</button>}</div>
                         {generating && <p className="writing-working" role="status"><Loader2 size={16} className="loader" /> {window.electronAPI ? 'Receiving your model’s suggestion' : 'Waiting for your Ollama server'}</p>}
                         {result.text && <><div className="writing-preview-tabs" role="group" aria-label="Revision preview">{['after', 'before', 'changes'].map(mode => <button key={mode} aria-pressed={preview === mode} onClick={() => setPreview(mode)}>{mode[0].toUpperCase() + mode.slice(1)}</button>)}</div>{preview === 'changes' ? <DiffView originalText={result.source} correctedText={reviewedText} /> : <pre className="writing-clean-preview">{preview === 'before' ? result.source : reviewedText}</pre>}</>}
                         {result.complete && changes.length > 0 && <>
