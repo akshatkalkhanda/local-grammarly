@@ -389,3 +389,64 @@ test('switching Settings categories preserves an unsaved preset change for savin
   await ui.click('Save settings');
   assert.deepEqual(saved.presets, []);
 });
+
+test('popup shows the complete suggestion first and replacement retains the exact original', async t => {
+  let replacement;
+  const ui = await mount(t, Widget, { api: {
+    replaceText: async request => { replacement = request; return { ok: true }; }
+  } });
+  await ui.select('I has a apple today.'); await ui.expand(); await ui.click('Correct');
+  await act(async () => ui.requests[0].resolve('I have an apple today.'));
+  assert.equal(document.querySelector('.clean-preview').textContent, 'I have an apple today.');
+  assert.equal(document.querySelector('.change-card'), null);
+  assert.equal(document.querySelector('.edit-navigation'), null);
+  await ui.click('Replace text');
+  assert.deepEqual(replacement, { suggestion: 'I have an apple today.', original: 'I has a apple today.', selectionId: 1 });
+});
+
+test('unchanged popup suggestions disable replacement and a new rewrite enables it', async t => {
+  const ui = await mount(t);
+  await ui.select('I have an apple today.'); await ui.expand(); await ui.click('Correct');
+  await act(async () => ui.requests[0].resolve('I have an apple today.'));
+  assert.equal(ui.button('Replace text').disabled, true);
+  await ui.click('Improve');
+  assert.equal(ui.requests[1].action, 'improve');
+  await act(async () => ui.requests[1].resolve('I enjoy an apple today.'));
+  assert.equal(ui.button('Replace text').disabled, false);
+});
+
+test('writing workspace route opens without a clipboard selection', async t => {
+  const ui = await mount(t, App, { api: {
+    getConfig: async () => config,
+    onConfigUpdated: () => () => {}
+  } });
+  await act(async () => {
+    window.location.hash = '#editor';
+    window.dispatchEvent(new window.HashChangeEvent('hashchange'));
+  });
+  assert.ok(document.querySelector('.writing-workspace'));
+  assert.equal(ui.requests.length, 0);
+});
+
+test('popup Before and Changes are optional and do not regenerate the full suggestion', async t => {
+  const ui = await mount(t);
+  await ui.select('I has a apple today.'); await ui.expand(); await ui.click('Correct');
+  await act(async () => ui.requests[0].resolve('I have an apple today.'));
+  assert.equal(ui.button('After').getAttribute('aria-pressed'), 'true');
+  await ui.click('Before');
+  assert.equal(document.querySelector('.clean-preview').textContent, 'I has a apple today.');
+  await ui.click('Changes');
+  assert.ok(document.querySelector('.diff-added'));
+  assert.equal(document.body.textContent.includes('Edit 1 of'), false);
+  assert.equal(ui.requests.length, 1);
+});
+
+test('popup tone shortcut passes its selected tone in the same model request', async t => {
+  const ui = await mount(t);
+  await ui.select('Please review this sentence.'); await ui.expand();
+  await act(async () => [...document.querySelectorAll('.tone-shortcuts button')].find(button => button.textContent === 'Formal').click());
+  assert.equal(ui.requests[0].tone, 'formal');
+  assert.equal(ui.requests[0].action, 'improve');
+  await act(async () => ui.requests[0].resolve('Please review this statement.'));
+  assert.ok(ui.button('Replace text'));
+});

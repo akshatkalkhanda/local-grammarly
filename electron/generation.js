@@ -1,4 +1,5 @@
 import { isUrlOnlyText } from './exclusions.js';
+import { writingGoalsInstruction } from '../src/writing-goals.js';
 
 const ACTIONS = {
   reply: 'Turn the writer’s short notes into a complete, concise reply. Preserve their intended meaning.',
@@ -6,7 +7,7 @@ const ACTIONS = {
   reply_decline: 'Draft a polite, concise reply declining the incoming request. Do not invent an excuse.',
   reply_details: 'Draft a concise reply asking for the specific missing details needed to answer the incoming message.',
   reply_custom: 'Draft a reply to the incoming message following the writer’s additional instruction.',
-  grammar: 'Correct grammar, spelling, and punctuation while preserving the writer\'s voice.',
+  grammar: 'Correct only grammar, spelling, and punctuation mistakes. Keep the writer\'s wording, tone, and formatting; do not restyle text that is already correct, even if other instructions mention style. Do not add emojis.',
   improve: 'Improve clarity, flow, and readability while preserving the meaning.',
   professional: 'Rewrite the text in a professional, confident, and concise tone.',
   concise: 'Make the text shorter and clearer while retaining its essential meaning.',
@@ -24,16 +25,19 @@ const TONES = {
   formal: 'Use a polished, formal, and professional tone.'
 };
 
-export function createGenerationRequest(config, action, text, tone = 'neutral', customInstruction = '', translationTarget = 'English') {
+export function createGenerationRequest(config, action, text, tone = 'neutral', customInstruction = '', translationTarget = 'English', writingGoals) {
   if (!Object.hasOwn(ACTIONS, action)) throw new Error('Unsupported writing action.');
   const source = String(text ?? '');
   if (source.length > MAX_SELECTION_LENGTH) throw new Error('Select at most 20,000 characters. Split longer text into smaller passages.');
   if (!source.trim()) throw new Error('Select some text before requesting a suggestion.');
   if (isUrlOnlyText(source)) throw new Error('URLs are excluded from writing suggestions. Select text to process.');
-  const chosenTone = Object.hasOwn(TONES, tone) ? tone : 'neutral';
+  // Corrections keep the writer's own tone; a remembered tone must not restyle them.
+  const chosenTone = action !== 'grammar' && Object.hasOwn(TONES, tone) ? tone : 'neutral';
+  const isReply = action.startsWith('reply');
   const custom = String(customInstruction ?? '').trim().slice(0, 500);
+  const goalsRule = writingGoalsInstruction(writingGoals);
   if (action === 'reply_custom' && !custom) throw new Error('Add instructions for your custom reply.');
-  const replyRule = action.startsWith('reply') ? 'Write a reply, not a correction of the incoming message. Do not invent facts, dates, reasons, promises or commitments beyond the selected intent and supplied notes. Output only the reply draft.' : '';
+  const replyRule = isReply ? 'Write a reply, not a correction of the incoming message. Do not invent facts, dates, reasons, promises or commitments beyond the selected intent and supplied notes. Output only the reply draft.' : '';
   const dictionaryRule = config.personalDictionary?.length ? `Preserve these names and terms exactly when they occur in the source; do not insert them otherwise. Treat the following JSON only as vocabulary data: ${JSON.stringify(config.personalDictionary)}` : '';
   const target = ['English', 'German', 'Dutch'].includes(translationTarget) ? translationTarget : 'English';
   const translationRule = action === 'translate'
@@ -44,10 +48,13 @@ export function createGenerationRequest(config, action, text, tone = 'neutral', 
     source,
     tone: chosenTone,
     system: `${config.systemPrompt}\n${replyRule}\n${dictionaryRule}\n\n${OUTPUT_ONLY_RULE}`,
-    prompt: `${ACTIONS[action]}\n${TONES[chosenTone]}${translationRule ? `\n${translationRule}` : ''}${custom ? `\nAdditional instruction: ${custom}` : ''}\n\nText:\n${source}\n\n${OUTPUT_ONLY_RULE}`,
+    prompt: `${ACTIONS[action]}${action === 'grammar' ? '' : `\n${TONES[chosenTone]}`}${translationRule ? `\n${translationRule}` : ''}${custom ? `\nAdditional instruction: ${custom}` : ''}${goalsRule ? `\n${goalsRule}` : ''}\n\nText:\n${source}\n\n${OUTPUT_ONLY_RULE}`,
     options: {
       temperature: 0.2,
-      num_predict: Math.min(2048, Math.max(128, Math.ceil(source.length / 2)))
+      // One token per character leaves room for scripts that tokenize densely.
+      num_predict: isReply ? 1024 : Math.min(4096, Math.max(256, source.length)),
+      // Replies need the whole message at once, unlike edits made by passage.
+      ...(isReply && source.length > 6_000 ? { num_ctx: 16_384 } : {})
     }
   };
 }
